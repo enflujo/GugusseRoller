@@ -16,6 +16,7 @@ from json import dumps, dump
 from PyQt5.QtWidgets import QPushButton
 from PyQt5.QtCore import QThread, pyqtSignal, pyqtSlot
 from PyQt5.QtGui import QIcon
+from Microstepping import CALIBRATION_PULSES, CALIBRATION_PULSE_RATE, profile_scale
 
 
 powerOnIcon = None
@@ -23,12 +24,13 @@ powerOffIcon = None
 
 
 class TrinamicSilentMotor:
-    def __init__(self, cfg, trace=False, signal=None):
+    def __init__(self, cfg, trace=False, signal=None, start_enabled=True):
         print(dumps(cfg, indent=4))
         self.cfg = cfg
         GPIO.setmode(GPIO.BCM)
-        self.minSpeed = cfg["minSpeed"]
-        self.maxSpeed = cfg["maxSpeed"]
+        scale = profile_scale(cfg)
+        self.minSpeed = cfg["minSpeed"] * scale
+        self.maxSpeed = cfg["maxSpeed"] * scale
         if "learnPin" in cfg:
             self.learning = True
             self.learnPin = cfg["learnPin"]
@@ -60,7 +62,7 @@ class TrinamicSilentMotor:
         self.toggle = 0
         self.shortsInARow = 0
         GPIO.setup(self.pinStep, GPIO.OUT, initial=0)
-        GPIO.setup(self.pinEnable, GPIO.OUT, initial=0)
+        GPIO.setup(self.pinEnable, GPIO.OUT, initial=0 if start_enabled else 1)
         if "flags" in cfg and "pullUp" in cfg["flags"]:
             GPIO.setup(self.SensorStopPin, GPIO.IN, pull_up_down=GPIO.PUD_UP)
         elif "flags" in cfg and "pullDown" in cfg["flags"]:
@@ -206,6 +208,24 @@ class TrinamicSilentMotor:
             self.toggle = not self.toggle
             GPIO.output(self.pinStep, self.toggle)
             ticks -= 1
+
+    def calibrationMove(self):
+        half_period = 0.5 / CALIBRATION_PULSE_RATE
+        try:
+            GPIO.output(self.pinStep, 0)
+            self.setDirection("cw")
+            self.enable()
+            sleep(0.05)
+            for _ in range(CALIBRATION_PULSES):
+                GPIO.output(self.pinStep, 1)
+                sleep(half_period)
+                GPIO.output(self.pinStep, 0)
+                sleep(half_period)
+        finally:
+            try:
+                GPIO.output(self.pinStep, 0)
+            finally:
+                self.disable()
 
     def moveForTurnTables(self):
         self.ticks = 0

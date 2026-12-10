@@ -1,5 +1,17 @@
 # The GugusseGUI 2.0 software for the Gugusse Roller
 
+## Motor microstepping calibration
+
+Open **Motors and FTP…** from the capture window to release the motors and open
+their settings. Select **Calibrate** next to a motor. Remove the film and reel,
+mark the shaft of the 1.8° motor, select **Start test**, and choose how far it
+turned. One full turn indicates 1/8 and half a turn indicates 1/16 on a TMC2208
+in STEP/DIR mode. If this is the first calibration, the measurement becomes
+the reference for the stored motor profile. Later measurements use that
+reference to select the scale automatically.
+Choose **Use result** and then **Save And Exit**. The capture window reopens
+with the saved settings.
+
 Author: Denis-Carl Robidoux
 
 The Gugusse Roller is a DIY project to make a machine that can

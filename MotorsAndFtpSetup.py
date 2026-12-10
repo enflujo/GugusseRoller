@@ -8,14 +8,20 @@ from json import load, dump
 from copy import deepcopy
 from ftplib import FTP
 from datetime import datetime
-from os import remove
-from TrinamicSilentMotor import TrinamicSilentMotor
+from os import execv, remove
+from pathlib import Path
+from queue import Empty, SimpleQueue
+import sys
+from threading import Thread
+
+from TrinamicSilentMotor import GPIO, TrinamicSilentMotor
 from ConfigFiles import ConfigFiles
+from Microstepping import DIVISIONS
 
 
 root = Tk()
 
-root.winfo_toplevel().title("Gugusse Roller Configure")
+root.winfo_toplevel().title("Motors and FTP settings")
 
 hardware = ConfigFiles("hardwarecfg.json")
 ftp = ConfigFiles("ftp.json")
@@ -188,23 +194,154 @@ def testPickup():
     )
 
 
+def calibration_label(name):
+    division = hardware[name].get("microstepping")
+    return f"Calibrate (1/{division})" if division in DIVISIONS else "Calibrate…"
+
+
+def calibrate_motor(name, invert, button):
+    dialog = Toplevel(root)
+    dialog.title(f"Calibrate {name}")
+    dialog.transient(root)
+    dialog.grab_set()
+
+    panel = ttk.Frame(dialog, padding=12)
+    panel.pack(fill="both", expand=True)
+    ttk.Label(
+        panel,
+        text="Remove the film and reel. Mark the motor shaft and watch how far the mark turns.",
+        wraplength=365,
+    ).pack(anchor="w", pady=(0, 8))
+
+    status = StringVar(dialog, "")
+    ttk.Label(panel, textvariable=status, wraplength=365).pack(anchor="w")
+    # With 1600 pulses and a 200-step motor, turns = 8 / division.
+    rotations = {
+        "Choose what you saw": 0,
+        "One full turn": 8,
+        "Half a turn": 16,
+        "A quarter turn": -1,
+        "Two full turns": 4,
+        "Four full turns": 2,
+        "Did not move / another amount": -2,
+    }
+    rotation = StringVar(dialog, next(iter(rotations)))
+    inputs = ttk.Frame(panel)
+    inputs.pack(fill="x", pady=6)
+    ttk.Label(inputs, text="How far did the mark turn?").pack(anchor="w")
+    rotation_field = ttk.Combobox(inputs, textvariable=rotation, values=tuple(rotations), state="disabled")
+    rotation_field.pack(fill="x")
+    controls = ttk.Frame(panel)
+    controls.pack(fill="x")
+
+    completed = False
+    busy = False
+    outcome = SimpleQueue()
+
+    def update_result(*_):
+        if not completed or busy:
+            return
+        measured = rotations[rotation.get()]
+        use.configure(state="normal" if measured > 0 else "disabled")
+        if measured > 0:
+            status.set(f"Driver setting: 1/{measured} step")
+        elif measured == -1:
+            status.set("Check that you marked the shaft of a 1.8° motor. A quarter turn cannot be identified in this test.")
+        elif measured == -2:
+            status.set("No driver setting identified. Check that the motor can turn freely and repeat the test.")
+        else:
+            status.set("")
+
+    def close():
+        if not busy:
+            dialog.destroy()
+
+    def keep_result():
+        measured = rotations[rotation.get()]
+        if completed and measured > 0 and not busy:
+            hardware[name]["microstepping"] = measured
+            hardware[name].setdefault("profileMicrostepping", measured)
+            button.configure(text=calibration_label(name))
+            close()
+
+    def read_outcome():
+        nonlocal busy, completed
+        try:
+            error = outcome.get_nowait()
+        except Empty:
+            dialog.after(50, read_outcome)
+            return
+        busy = False
+        completed = error is None
+        run.configure(state="normal")
+        cancel.configure(state="normal")
+        if completed:
+            rotation_field.configure(state="readonly")
+            rotation_field.focus_set()
+            update_result()
+        else:
+            status.set(str(error))
+
+    def run_test():
+        nonlocal busy, completed
+        busy = True
+        completed = False
+        rotation.set(next(iter(rotations)))
+        rotation_field.configure(state="disabled")
+        for control in (run, use, cancel):
+            control.configure(state="disabled")
+        cfg = deepcopy(hardware[name])
+        cfg["invert"] = invert.get()
+        status.set("Watch the mark until the motor stops…")
+
+        def move():
+            try:
+                motor = TrinamicSilentMotor(cfg, start_enabled=False)
+                motor.calibrationMove()
+            except Exception as error:
+                outcome.put(error)
+            else:
+                outcome.put(None)
+
+        Thread(target=move).start()
+        dialog.after(50, read_outcome)
+
+    run = ttk.Button(controls, text="Start test", command=run_test)
+    run.pack(side="left")
+    cancel = ttk.Button(controls, text="Cancel", command=close)
+    cancel.pack(side="right")
+    use = ttk.Button(controls, text="Use result", command=keep_result, state="disabled")
+    use.pack(side="right")
+    rotation.trace_add("write", update_result)
+    dialog.protocol("WM_DELETE_WINDOW", close)
+
+
+def add_calibration_button(parent, name, invert):
+    button = ttk.Button(parent, text=calibration_label(name))
+    button.configure(command=lambda: calibrate_motor(name, invert, button))
+    button.pack(side="left")
+
+
 miniFrame = Frame(root, highlightbackground="black", highlightthickness=1)
 miniFrame.pack(side="top", fill="x")
 Button(miniFrame, text="Test Motor", command=testFeeder).pack(side="left")
 feederCheck = Checkbutton(miniFrame, variable=feeder, text="feeder invert")
 feederCheck.pack(side="left")
+add_calibration_button(miniFrame, "feeder", feeder)
 
 miniFrame = Frame(root, highlightbackground="black", highlightthickness=1)
 miniFrame.pack(side="top", fill="x")
 Button(miniFrame, text="Test Motor", command=testFilmdrive).pack(side="left")
 filmdriveCheck = Checkbutton(miniFrame, variable=filmdrive, text="main drive invert")
 filmdriveCheck.pack(side="left")
+add_calibration_button(miniFrame, "filmdrive", filmdrive)
 
 miniFrame = Frame(root, highlightbackground="black", highlightthickness=1)
 miniFrame.pack(side="top", fill="x")
 Button(miniFrame, text="Test Motor", command=testPickup).pack(side="left")
 pickupCheck = Checkbutton(miniFrame, variable=pickup, text="pickup invert")
 pickupCheck.pack(side="left")
+add_calibration_button(miniFrame, "pickup", pickup)
 
 
 def saveExit():
@@ -235,3 +372,7 @@ Button(miniFrame, text="Cancel", command=root.destroy).pack(side="left")
 
 modeChangeHandler(hardware["saveMode"])
 root.mainloop()
+if "--return-to-capture" in sys.argv:
+    GPIO.cleanup()
+    script = Path(__file__).resolve().with_name("GugusseGUI.py")
+    execv(sys.executable, [sys.executable, str(script)])

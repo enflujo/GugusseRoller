@@ -2,7 +2,8 @@ import sys
 import json
 import signal
 from datetime import datetime
-from os import makedirs
+from os import execv, makedirs
+from pathlib import Path
 from PyQt5.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -14,10 +15,11 @@ from PyQt5.QtWidgets import (
     QSplitter,
     QWidget,
     QMessageBox,
+    QPushButton,
 )
 from PyQt5.QtCore import Qt, QTimer
 
-from TrinamicSilentMotor import MotorControlWidgets
+from TrinamicSilentMotor import GPIO, MotorControlWidgets
 
 from GCamera import GCamera
 from Lights import LightControlWidget
@@ -195,9 +197,12 @@ class MainWindow(QMainWindow):
         # Run/Stop + Take Picture
         self.runStop = CaptureLoop.RunStopWidget(self)
         self.snapshot = CaptureLoop.SnapshotWidget(self)
+        self.motorSettings = QPushButton("Motors and FTP…")
+        self.motorSettings.clicked.connect(self.openMotorSettings)
         hlayout = QHBoxLayout()
         hlayout.addWidget(self.snapshot)
         hlayout.addWidget(self.runStop)
+        hlayout.addWidget(self.motorSettings)
         left_layout.addLayout(hlayout)
         self.sensors = SensorReport.SensorsWidgets(self)
         left_layout.addLayout(self.sensors)
@@ -251,6 +256,7 @@ class MainWindow(QMainWindow):
         self.captureMode.setEnabled(False)
         self.sensors.learn.setEnabled(False)
         self.snapshot.setEnabled(False)
+        self.motorSettings.setEnabled(False)
 
     def reenableWidgetsAfterCapture(self):
         self.light_selector.setEnabled(True)
@@ -259,6 +265,7 @@ class MainWindow(QMainWindow):
         self.filmFormat.setEnabled(True)
         self.captureMode.setEnabled(True)
         self.snapshot.setEnabled(True)
+        self.motorSettings.setEnabled(True)
         self.sensors.enableLearnIfPossible()
         self.motors["feeder"].syncMotorStatus()
         self.motors["filmdrive"].syncMotorStatus()
@@ -266,6 +273,12 @@ class MainWindow(QMainWindow):
 
     def getBottomLayout(self):
         return self.bottom_layout
+
+    def openMotorSettings(self):
+        if self.runStop.isCapturing() or self.snapshot.isCaptureInProgress():
+            self.log("Stop capturing before opening Motors and FTP settings.")
+            return
+        self._open_motor_settings = self.close()
 
     def on_slider_value_changed(self, control, value):
         self.log(f"Slider value changed for control: {control} to {value}")
@@ -395,4 +408,9 @@ signal_timer.timeout.connect(lambda: None)
 signal_timer.start(250)
 
 window.showMaximized()
-sys.exit(app.exec_())
+result = app.exec_()
+if getattr(window, "_open_motor_settings", False):
+    GPIO.cleanup()
+    script = Path(__file__).resolve().with_name("MotorsAndFtpSetup.py")
+    execv(sys.executable, [sys.executable, str(script), "--return-to-capture"])
+sys.exit(result)

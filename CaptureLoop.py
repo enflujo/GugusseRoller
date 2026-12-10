@@ -8,14 +8,15 @@ from json import load, dumps
 from FtpThread import FtpThread
 from LocalThread import LocalThread
 from ConfigFiles import ConfigFiles
+from Microstepping import profile_scale
 from PendingImages import prepare_pending_images
 
-STEP_DOMAIN_FIELDS = ("speed", "speed2", "ignoreInitial", "faultTreshold")
+STEP_DOMAIN_FIELDS = ("speed", "speed2", "ignoreInitial", "faultTreshold", "sensorIgnoreInitial")
 MOTOR_NAMES = ("feeder", "filmdrive", "pickup")
 
 
 def _scale_step_value(field, value, scale):
-    if field in ("ignoreInitial", "faultTreshold"):
+    if field in ("ignoreInitial", "faultTreshold", "sensorIgnoreInitial"):
         scaled = int(round(value * scale))
         if field == "faultTreshold":
             return max(1, scaled)
@@ -40,11 +41,20 @@ def resolve_motor_format_cfg(cfg):
     return resolved
 
 
-def resolve_film_format_cfg(raw_cfg):
+def resolve_film_format_cfg(raw_cfg, hardware=None):
     resolved = {}
     for key, value in raw_cfg.items():
         if key in MOTOR_NAMES:
-            resolved[key] = resolve_motor_format_cfg(value)
+            motor = resolve_motor_format_cfg(value)
+            scale = profile_scale(hardware.get(key, {})) if hardware else 1.0
+            if scale != 1.0:
+                initial = motor.get("ignoreInitial", 0)
+                for field in STEP_DOMAIN_FIELDS:
+                    if field in motor:
+                        motor[field] = _scale_step_value(field, motor[field], scale)
+                if initial > 0:
+                    motor["ignoreInitial"] = max(1, motor["ignoreInitial"])
+            resolved[key] = motor
         else:
             resolved[key] = value
     return resolved
@@ -219,7 +229,7 @@ class CaptureLoop(QThread):
         rawFilmFormatCfg = self.win.hwSettings["filmFormats"][
             self.win.filmFormat.currentText()
         ]
-        currentFilmFormatCfg = resolve_film_format_cfg(rawFilmFormatCfg)
+        currentFilmFormatCfg = resolve_film_format_cfg(rawFilmFormatCfg, self.win.hwSettings)
         captureTuning = currentFilmFormatCfg.get("capture", {})
         self.win.motors["feeder"].motor.setFormat(currentFilmFormatCfg["feeder"])
         self.win.motors["filmdrive"].motor.setFormat(currentFilmFormatCfg["filmdrive"])
